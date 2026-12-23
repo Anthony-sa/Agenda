@@ -64,10 +64,112 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
+  Stream<List<CalendarItem>> watchActiveCalendarItems() {
+    return (select(calendarItems)
+          ..where((t) => t.deletedAt.isNull())
+          ..orderBy([(t) => OrderingTerm.asc(t.startAt)]))
+        .watch();
+  }
+
+  Future<void> toggleTaskCompleted(String id, bool isCompleted) async {
+    final now = nowUtcMs();
+    await (update(calendarItems)..where((t) => t.id.equals(id))).write(
+      CalendarItemsCompanion(
+        isCompleted: Value(isCompleted),
+        updatedAt: Value(now),
+      ),
+    );
+  }
+
   Future<void> softDeleteCalendarItem(String id) async {
     final now = nowUtcMs();
     await (update(calendarItems)..where((t) => t.id.equals(id))).write(
       CalendarItemsCompanion(
+        deletedAt: Value(now),
+        updatedAt: Value(now),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operaciones de Estilos y Fondos por Celda del Calendario
+  // ---------------------------------------------------------------------------
+
+  Stream<CalendarStyleSetting?> watchCalendarStyleSettings() {
+    return (select(calendarStyleSettings)
+          ..where((t) => t.id.equals('default')))
+        .watchSingleOrNull();
+  }
+
+  Future<void> upsertCalendarStyleSettings({
+    int? textColor,
+    int? numberColor,
+    int? gridLineColor,
+  }) {
+    return into(calendarStyleSettings).insertOnConflictUpdate(
+      CalendarStyleSettingsCompanion(
+        id: const Value('default'),
+        textColor: Value(textColor),
+        numberColor: Value(numberColor),
+        gridLineColor: Value(gridLineColor),
+        updatedAt: Value(nowUtcMs()),
+      ),
+    );
+  }
+
+  Future<void> resetCalendarStyleSettings() {
+    return upsertCalendarStyleSettings(
+      textColor: null,
+      numberColor: null,
+      gridLineColor: null,
+    );
+  }
+
+  Stream<List<CalendarDayBackground>> watchActiveCalendarDayBackgrounds() {
+    return (select(calendarDayBackgrounds)
+          ..where((t) => t.deletedAt.isNull()))
+        .watch();
+  }
+
+  Future<void> upsertCalendarDayBackground({
+    required String dateKey,
+    required String mediaId,
+    double overlayOpacity = 0.35,
+  }) async {
+    final existing = await (select(calendarDayBackgrounds)
+          ..where((t) => t.dateKey.equals(dateKey)))
+        .getSingleOrNull();
+    final now = nowUtcMs();
+    if (existing != null) {
+      await (update(calendarDayBackgrounds)
+            ..where((t) => t.id.equals(existing.id)))
+          .write(
+        CalendarDayBackgroundsCompanion(
+          mediaId: Value(mediaId),
+          overlayOpacity: Value(overlayOpacity),
+          deletedAt: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+      return;
+    }
+    await into(calendarDayBackgrounds).insert(
+      CalendarDayBackgroundsCompanion.insert(
+        id: newId(),
+        dateKey: dateKey,
+        mediaId: mediaId,
+        overlayOpacity: Value(overlayOpacity),
+        updatedAt: now,
+      ),
+    );
+  }
+
+  Future<void> softDeleteCalendarDayBackground(String dateKey) async {
+    final now = nowUtcMs();
+    await (update(calendarDayBackgrounds)
+          ..where((t) => t.dateKey.equals(dateKey)))
+        .write(
+      CalendarDayBackgroundsCompanion(
         deletedAt: Value(now),
         updatedAt: Value(now),
       ),
