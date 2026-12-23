@@ -194,6 +194,16 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
+  Stream<List<WeeklyScheduleBlock>> watchActiveWeeklyBlocks() {
+    return (select(weeklyScheduleBlocks)
+          ..where((t) => t.deletedAt.isNull())
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.dayOfWeek),
+            (t) => OrderingTerm.asc(t.startMinute),
+          ]))
+        .watch();
+  }
+
   Future<void> softDeleteWeeklyBlock(String id) async {
     final now = nowUtcMs();
     await (update(weeklyScheduleBlocks)..where((t) => t.id.equals(id))).write(

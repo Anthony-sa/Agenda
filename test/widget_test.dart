@@ -19,6 +19,8 @@ void main() {
               .overrideWith((ref) => Stream.value(const [])),
           calendarItemsStreamProvider
               .overrideWith((ref) => Stream.value(const [])),
+          weeklyScheduleBlocksProvider
+              .overrideWith((ref) => Stream.value(const [])),
           calendarStyleSettingsProvider.overrideWith((ref) => Stream.value(null)),
           calendarDayBackgroundsProvider
               .overrideWith((ref) => Stream.value(const {})),

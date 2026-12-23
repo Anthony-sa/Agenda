@@ -61,6 +61,12 @@ final calendarItemsStreamProvider = StreamProvider<List<CalendarItem>>((ref) {
   return db.watchActiveCalendarItems();
 });
 
+final weeklyScheduleBlocksProvider =
+    StreamProvider<List<WeeklyScheduleBlock>>((ref) {
+  final db = ref.watch(databaseProvider);
+  return db.watchActiveWeeklyBlocks();
+});
+
 final calendarStyleSettingsProvider =
     StreamProvider<CalendarStyleSetting?>((ref) {
   final db = ref.watch(databaseProvider);

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../../core/database/database_provider.dart';
+import '../../../core/notifications/notification_service.dart';
 import '../domain/calendar_models.dart';
 import '../domain/recurrence_engine.dart';
 import 'calendar_providers.dart';
@@ -12,6 +13,7 @@ import 'widgets/calendar_month_view.dart';
 import 'widgets/calendar_style_dialog.dart';
 import 'widgets/day_detail_panel.dart';
 import 'widgets/time_grid_view.dart';
+import 'widgets/weekly_schedule_dialog.dart';
 
 class CalendarScreen extends ConsumerWidget {
   const CalendarScreen({super.key});
@@ -89,18 +91,10 @@ class CalendarScreen extends ConsumerWidget {
             onModeChanged: (mode) =>
                 ref.read(calendarViewModeProvider.notifier).setMode(mode),
             onOpenStyleDialog: () => _openStyleDialog(context, ref, styleSetting),
-            onOpenWeeklySchedule: () {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'El Horario Semanal Estándar en ventana emergente se habilitará en el Día 3.',
-                    ),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-            },
+            onOpenWeeklySchedule: () => showDialog<void>(
+              context: context,
+              builder: (_) => const WeeklyScheduleDialog(),
+            ),
           ),
           Expanded(
             child: LayoutBuilder(
@@ -183,12 +177,18 @@ class CalendarScreen extends ConsumerWidget {
                           ),
                           onTapItem: (occ) =>
                               _showOccurrenceInfoDialog(context, ref, occ),
-                          onToggleTask: (occ, completed) => ref
-                              .read(databaseProvider)
-                              .toggleTaskCompleted(occ.item.id, completed),
-                          onDeleteItem: (occ) => ref
-                              .read(databaseProvider)
-                              .softDeleteCalendarItem(occ.item.id),
+                          onToggleTask: (occ, completed) async {
+                            await ref
+                                .read(databaseProvider)
+                                .toggleTaskCompleted(occ.item.id, completed);
+                            await _rescheduleNotifications(ref);
+                          },
+                          onDeleteItem: (occ) async {
+                            await ref
+                                .read(databaseProvider)
+                                .softDeleteCalendarItem(occ.item.id);
+                            await _rescheduleNotifications(ref);
+                          },
                           onConfigureCellBackground: () =>
                               _showCellBackgroundDialog(
                             context: context,
@@ -224,9 +224,12 @@ class CalendarScreen extends ConsumerWidget {
       visibleDays: visibleDays,
       occurrences: occurrences,
       onTapOccurrence: (occ) => _showOccurrenceInfoDialog(context, ref, occ),
-      onToggleTask: (occ, completed) => ref
-          .read(databaseProvider)
-          .toggleTaskCompleted(occ.item.id, completed),
+      onToggleTask: (occ, completed) async {
+        await ref
+            .read(databaseProvider)
+            .toggleTaskCompleted(occ.item.id, completed);
+        await _rescheduleNotifications(ref);
+      },
     );
 
     return TimeGridView(
@@ -306,15 +309,19 @@ class CalendarScreen extends ConsumerWidget {
             Navigator.of(sheetContext).pop();
             _showOccurrenceInfoDialog(context, ref, occ);
           },
-          onToggleTask: (occ, completed) {
-            ref
+          onToggleTask: (occ, completed) async {
+            await ref
                 .read(databaseProvider)
                 .toggleTaskCompleted(occ.item.id, completed);
-            Navigator.of(sheetContext).pop();
+            await _rescheduleNotifications(ref);
+            if (sheetContext.mounted) Navigator.of(sheetContext).pop();
           },
-          onDeleteItem: (occ) {
-            ref.read(databaseProvider).softDeleteCalendarItem(occ.item.id);
-            Navigator.of(sheetContext).pop();
+          onDeleteItem: (occ) async {
+            await ref
+                .read(databaseProvider)
+                .softDeleteCalendarItem(occ.item.id);
+            await _rescheduleNotifications(ref);
+            if (sheetContext.mounted) Navigator.of(sheetContext).pop();
           },
           onConfigureCellBackground: () {
             Navigator.of(sheetContext).pop();
@@ -444,13 +451,34 @@ class CalendarScreen extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(timeRange),
+            if (occ.item.location != null &&
+                occ.item.location!.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  const Icon(Icons.place_outlined, size: 16),
+                  const SizedBox(width: 4),
+                  Expanded(child: Text(occ.item.location!)),
+                ],
+              ),
+            ],
             if (occ.item.description.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(occ.item.description),
             ],
             if (occ.item.recurrenceType != 'none') ...[
               const SizedBox(height: 8),
-              Text('Repetición: ${occ.item.recurrenceType}'),
+              Text(
+                'Repetición: ${_formatRecurrenceLabel(occ.item)}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (occ.item.reminderMinutes != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Recordatorio: ${_formatReminderLabel(occ.item.reminderMinutes!)}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ],
           ],
         ),
@@ -461,6 +489,7 @@ class CalendarScreen extends ConsumerWidget {
                 await ref
                     .read(databaseProvider)
                     .toggleTaskCompleted(occ.item.id, !occ.item.isCompleted);
+                await _rescheduleNotifications(ref);
                 if (dialogContext.mounted) Navigator.of(dialogContext).pop();
               },
               child: Text(
@@ -486,6 +515,7 @@ class CalendarScreen extends ConsumerWidget {
               await ref
                   .read(databaseProvider)
                   .softDeleteCalendarItem(occ.item.id);
+              await _rescheduleNotifications(ref);
               if (dialogContext.mounted) Navigator.of(dialogContext).pop();
             },
             child: const Text('Eliminar'),
@@ -497,6 +527,31 @@ class CalendarScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  String _formatRecurrenceLabel(CalendarItem item) {
+    final n = item.recurrenceInterval;
+    return switch (item.recurrenceType) {
+      'daily' => n == 1 ? 'Diaria' : 'Cada $n días',
+      'weekly' => n == 1 ? 'Semanal' : 'Cada $n semanas',
+      'monthly' => n == 1 ? 'Mensual' : 'Cada $n meses',
+      _ => 'Sin repetición',
+    };
+  }
+
+  String _formatReminderLabel(int minutes) => switch (minutes) {
+        0 => 'A la hora exacta',
+        10 => '10 minutos antes',
+        30 => '30 minutos antes',
+        60 => '1 hora antes',
+        1440 => '1 día antes',
+        _ => '$minutes minutos antes',
+      };
+
+  Future<void> _rescheduleNotifications(WidgetRef ref) async {
+    final db = ref.read(databaseProvider);
+    final items = await db.getActiveCalendarItems();
+    await ref.read(notificationServiceProvider).rescheduleAll(items);
   }
 
   Future<void> _showItemFormDialog({
@@ -514,8 +569,10 @@ class CalendarScreen extends ConsumerWidget {
         initialHour: initialHour,
         initialMinute: initialMinute,
         existingItem: existingItem,
-        onSave: (companion) =>
-            ref.read(databaseProvider).upsertCalendarItem(companion),
+        onSave: (companion) async {
+          await ref.read(databaseProvider).upsertCalendarItem(companion);
+          await _rescheduleNotifications(ref);
+        },
       ),
     );
   }

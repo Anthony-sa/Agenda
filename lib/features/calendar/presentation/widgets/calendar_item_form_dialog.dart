@@ -4,10 +4,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/database/app_database.dart';
 
-/// Formulario para crear o editar un Evento o Tarea con:
+/// Formulario completo para crear o editar un Evento o Tarea con:
 /// - Hora de inicio y fin personalizable al minuto exacto (ej. 09:12)
-/// - Atajos rápidos de duración
-/// - Nota de texto plano opcional (campo [description])
+/// - Nota de texto plano opcional (campo [description]) y ubicación
+/// - Recurrencia (diaria, semanal, mensual + intervalo + fecha fin opcional)
+/// - Recordatorio con notificación local (Android y Windows)
 class CalendarItemFormDialog extends StatefulWidget {
   const CalendarItemFormDialog({
     super.key,
@@ -40,8 +41,18 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
     0xFF9333EA,
   ];
 
+  static const List<({int? minutes, String label})> _reminderOptions = [
+    (minutes: null, label: 'Sin recordatorio'),
+    (minutes: 0, label: 'A la hora exacta'),
+    (minutes: 10, label: '10 minutos antes'),
+    (minutes: 30, label: '30 minutos antes'),
+    (minutes: 60, label: '1 hora antes'),
+    (minutes: 1440, label: '1 día antes'),
+  ];
+
   late final TextEditingController _titleController;
   late final TextEditingController _noteController;
+  late final TextEditingController _locationController;
 
   late String _type;
   late DateTime _selectedDate;
@@ -49,6 +60,11 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
   late TimeOfDay _startTime;
   late TimeOfDay _endTime;
   late int _selectedColor;
+  late String _recurrenceType;
+  late int _recurrenceInterval;
+  DateTime? _recurrenceUntil;
+  int? _reminderMinutes;
+
   String? _validationError;
   bool _saving = false;
 
@@ -67,6 +83,7 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
 
       _titleController = TextEditingController(text: existing.title);
       _noteController = TextEditingController(text: existing.description);
+      _locationController = TextEditingController(text: existing.location ?? '');
       _type = existing.type;
       _selectedDate =
           DateTime(startLocal.year, startLocal.month, startLocal.day);
@@ -74,9 +91,20 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
       _startTime = TimeOfDay(hour: startLocal.hour, minute: startLocal.minute);
       _endTime = TimeOfDay(hour: endLocal.hour, minute: endLocal.minute);
       _selectedColor = existing.color;
+      _recurrenceType = existing.recurrenceType;
+      _recurrenceInterval =
+          existing.recurrenceInterval < 1 ? 1 : existing.recurrenceInterval;
+      _recurrenceUntil = existing.recurrenceUntil != null
+          ? DateTime.fromMillisecondsSinceEpoch(
+              existing.recurrenceUntil!,
+              isUtc: true,
+            ).toLocal()
+          : null;
+      _reminderMinutes = existing.reminderMinutes;
     } else {
       _titleController = TextEditingController();
       _noteController = TextEditingController();
+      _locationController = TextEditingController();
       _type = 'event';
       _selectedDate = DateTime(
         widget.initialDate.year,
@@ -90,6 +118,10 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
       );
       _endTime = _addMinutesToTimeOfDay(_startTime, 60);
       _selectedColor = _eventColors.first;
+      _recurrenceType = 'none';
+      _recurrenceInterval = 1;
+      _recurrenceUntil = null;
+      _reminderMinutes = null;
     }
   }
 
@@ -97,6 +129,7 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
   void dispose() {
     _titleController.dispose();
     _noteController.dispose();
+    _locationController.dispose();
     super.dispose();
   }
 
@@ -121,6 +154,22 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
     if (picked != null) {
       setState(() {
         _selectedDate = DateTime(picked.year, picked.month, picked.day);
+      });
+    }
+  }
+
+  Future<void> _pickRecurrenceUntil() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _recurrenceUntil ?? _selectedDate.add(const Duration(days: 30)),
+      firstDate: _selectedDate,
+      lastDate: DateTime(2100),
+      locale: const Locale('es', 'ES'),
+    );
+    if (picked != null) {
+      setState(() {
+        _recurrenceUntil =
+            DateTime(picked.year, picked.month, picked.day, 23, 59, 59);
       });
     }
   }
@@ -165,6 +214,13 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
       });
     }
   }
+
+  String _intervalUnitLabel() => switch (_recurrenceType) {
+        'daily' => _recurrenceInterval == 1 ? 'día' : 'días',
+        'weekly' => _recurrenceInterval == 1 ? 'semana' : 'semanas',
+        'monthly' => _recurrenceInterval == 1 ? 'mes' : 'meses',
+        _ => '',
+      };
 
   Future<void> _submit() async {
     final title = _titleController.text.trim();
@@ -212,21 +268,27 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
           );
 
     final existing = widget.existingItem;
+    final cleanLocation = _locationController.text.trim();
     final companion = CalendarItemsCompanion(
       id: Value(existing?.id ?? AppDatabase.newId()),
       type: Value(_type),
       title: Value(title),
       description: Value(_noteController.text.trim()),
-      location: Value(existing?.location),
+      location: Value(cleanLocation.isEmpty ? null : cleanLocation),
       startAt: Value(startLocal.toUtc().millisecondsSinceEpoch),
       endAt: Value(endLocal.toUtc().millisecondsSinceEpoch),
       allDay: Value(_allDay),
       color: Value(_selectedColor),
       isCompleted: Value(existing?.isCompleted ?? false),
-      recurrenceType: Value(existing?.recurrenceType ?? 'none'),
-      recurrenceInterval: Value(existing?.recurrenceInterval ?? 1),
-      recurrenceUntil: Value(existing?.recurrenceUntil),
-      reminderMinutes: Value(existing?.reminderMinutes),
+      recurrenceType: Value(_recurrenceType),
+      recurrenceInterval:
+          Value(_recurrenceType == 'none' ? 1 : _recurrenceInterval),
+      recurrenceUntil: Value(
+        _recurrenceType == 'none'
+            ? null
+            : _recurrenceUntil?.toUtc().millisecondsSinceEpoch,
+      ),
+      reminderMinutes: Value(_reminderMinutes),
       updatedAt: Value(AppDatabase.nowUtcMs()),
       deletedAt: const Value(null),
     );
@@ -246,7 +308,7 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
     return AlertDialog(
       title: Text(isEditing ? 'Editar elemento' : 'Nuevo elemento'),
       content: SizedBox(
-        width: 420,
+        width: 440,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -289,7 +351,17 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
                   alignLabelWithHint: true,
                 ),
               ),
-              const SizedBox(height: 10),
+              if (_type == 'event') ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _locationController,
+                  decoration: const InputDecoration(
+                    labelText: 'Ubicación (opcional)',
+                    prefixIcon: Icon(Icons.place_outlined, size: 18),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
               // Fecha + Todo el día
               Row(
                 children: [
@@ -369,6 +441,97 @@ class _CalendarItemFormDialogState extends State<CalendarItemFormDialog> {
                 ),
               ],
               const SizedBox(height: 12),
+              // Recurrencia
+              DropdownButtonFormField<String>(
+                key: const Key('recurrence_dropdown'),
+                initialValue: _recurrenceType,
+                decoration: const InputDecoration(
+                  labelText: 'Repetición',
+                  prefixIcon: Icon(Icons.repeat, size: 18),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'none', child: Text('No se repite')),
+                  DropdownMenuItem(value: 'daily', child: Text('Diaria')),
+                  DropdownMenuItem(value: 'weekly', child: Text('Semanal')),
+                  DropdownMenuItem(value: 'monthly', child: Text('Mensual')),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() {
+                      _recurrenceType = v;
+                      if (v == 'none') {
+                        _recurrenceInterval = 1;
+                        _recurrenceUntil = null;
+                      }
+                    });
+                  }
+                },
+              ),
+              if (_recurrenceType != 'none') ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        initialValue: _recurrenceInterval,
+                        decoration: const InputDecoration(labelText: 'Cada'),
+                        items: [
+                          for (var n = 1; n <= 12; n++)
+                            DropdownMenuItem(
+                              value: n,
+                              child: Text('$n ${_intervalUnitLabel()}'),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) {
+                            setState(() => _recurrenceInterval = v);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _pickRecurrenceUntil,
+                        icon: const Icon(Icons.event_busy, size: 16),
+                        label: Text(
+                          _recurrenceUntil == null
+                              ? 'Sin fecha fin'
+                              : 'Hasta ${DateFormat('dd/MM/yy').format(_recurrenceUntil!)}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    if (_recurrenceUntil != null)
+                      IconButton(
+                        tooltip: 'Quitar fecha fin',
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () =>
+                            setState(() => _recurrenceUntil = null),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              // Recordatorio / Notificación local
+              DropdownButtonFormField<int?>(
+                key: const Key('reminder_dropdown'),
+                initialValue: _reminderMinutes,
+                decoration: const InputDecoration(
+                  labelText: 'Recordatorio',
+                  prefixIcon: Icon(Icons.notifications_outlined, size: 18),
+                ),
+                items: [
+                  for (final opt in _reminderOptions)
+                    DropdownMenuItem<int?>(
+                      value: opt.minutes,
+                      child: Text(opt.label),
+                    ),
+                ],
+                onChanged: (v) => setState(() => _reminderMinutes = v),
+              ),
+              const SizedBox(height: 12),
+              // Color
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
